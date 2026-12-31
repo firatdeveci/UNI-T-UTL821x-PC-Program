@@ -154,6 +154,7 @@ internal static class SmokeTests
         await connection.DisconnectAsync();
         fake = new FakePort { Identity = "UNI-TREND,UTL8212+,TEST-SN-002,V1.68" };
         await connection.ConnectAsync("COM99", 115200, None);
+        Check(String.Join("|", fake.Commands) == "*IDN?|CHANnel:SHORtcut OFF", "Dual channel connect turns shortcut addressing off");
         fake.Commands.Clear();
         await Task.WhenAll(connection.QueryChannelAsync(1, "MEAS:VOLT?", None), connection.QueryChannelAsync(2, "MEAS:CURR?", None));
         Check(String.Join(";", fake.Commands) == "CHANnel 1;MEAS:VOLT?;CHANnel 2;MEAS:CURR?", "Dual channel selection and query remain atomic");
@@ -164,6 +165,11 @@ internal static class SmokeTests
         Check(sample.Voltage == 12 && sample.Current == 0.5 && sample.Power == 6 && sample.Resistance == 24 && sample.TimeSeconds == 42, "Measurement dataset parsed with timestamp");
         Check(String.Join(";", fake.Commands) == "CHANnel 2;MEAS:REAL?", "Measurement query routes to selected channel");
         Check(traffic[0] == "TX CHANnel 2" && traffic[1] == "TX MEAS:REAL?" && traffic[2].StartsWith("RX "), "Traffic preserves TX/RX order");
+        fake.MeasurementResponse = "0.000V,0.000A,0.00W,0.00ohm;0.000V,0.000A,0.00W,0.00ohm";
+        Check((await connection.ReadMeasurementAsync(1, 0, None)).Voltage == 0, "Real UTL8212+ dual response accepted");
+        fake.MeasurementResponse = "12.000V,1.000A,12.00W,12.00ohm;5.000V,2.000A,10.00W,2.50ohm";
+        Check((await connection.ReadMeasurementAsync(1, 0, None)).Voltage == 12 && (await connection.ReadMeasurementAsync(2, 0, None)).Voltage == 5, "Dual response routed to the requested channel");
+        Check((await connection.ReadControlledFrameAsync(1, None)).Sample.Current == 1 && (await connection.ReadControlledFrameAsync(2, None)).Sample.Current == 2, "Test reads use the requested channel of a dual response");
         fake.MeasurementResponse = "bad data";
         await Reject<FormatException>(async () => { await connection.ReadMeasurementAsync(1, 43, None); }, "Malformed measurement rejected");
         await connection.DisconnectAsync();
@@ -253,7 +259,8 @@ internal static class SmokeTests
             Save(form, Path.Combine(folder, model == null ? "arayuz.png" : "connected-" + model + ".png"));
             Field<Button>(form, "logToggle").PerformClick(); Application.DoEvents();
             Save(form, Path.Combine(folder, model == null ? "gunluk.png" : "dual-axis-" + model + ".png"));
-            form.Size = form.MinimumSize; Application.DoEvents();
+            form.Size = new Size(form.MinimumSize.Width, Field<int>(form, "fullHeight")); Application.DoEvents();
+            Check(Field<TableLayoutPanel>(form, "gaugesHost").Visible, "Analog gauges are visible at the full layout height");
             foreach (string field in new[] { "loadGroup", "batteryGroup" })
             {
                 GroupBox group = Field<GroupBox>(form, field);
@@ -265,11 +272,77 @@ internal static class SmokeTests
             Check(Field<ComboBox>(form, "y2Axis").Right <= Field<ComboBox>(form, "y2Axis").Parent.ClientSize.Width, "Single-line graph toolbar fits at minimum width");
             Check(Field<AnalogGauge>(form, "voltageGauge").PointToScreen(Point.Empty).Y >= Field<TableLayoutPanel>(form, "testLayout").PointToScreen(new Point(0, Field<TableLayoutPanel>(form, "testLayout").Height)).Y, "V/A gauges sit in the right sidebar below test settings");
             Save(form, Path.Combine(folder, model == null ? "arayuz-kucuk.png" : "connected-small-" + model + ".png"));
+            CompactWindow(form, Path.Combine(folder, (model ?? "bos") + "-en-kucuk.png"));
             form.Close(); PumpUntil(() => form.IsDisposed);
             Check(!connection.IsOpen && (model == null || fake.Disposed), "Closing UI releases device");
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    // Follows Windows' own rule: a window answering -1 (HTTRANSPARENT) passes the mouse to what lies beneath it.
+    private static int MouseHit(MainForm form, Point client)
+    {
+        Point screen = form.PointToScreen(client); IntPtr where = new IntPtr((screen.Y << 16) | (screen.X & 0xffff));
+        return HitIn(form, screen, where);
+    }
+    private static int HitIn(Control control, Point screen, IntPtr where)
+    {
+        foreach (Control child in control.Controls)
+            if (child.Visible && child.RectangleToScreen(child.ClientRectangle).Contains(screen)) { int hit = HitIn(child, screen, where); if (hit != -1) return hit; }
+        return SendMessage(control.Handle, 0x84, IntPtr.Zero, where).ToInt32();
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool GetUpdateRect(IntPtr window, IntPtr area, bool erase);
+    private static IEnumerable<Control> Everything(Control root) { yield return root; foreach (Control child in root.Controls) foreach (Control inner in Everything(child)) yield return inner; }
+    // Without a new reading the ten-per-second refresh must not ask Windows to redraw anything.
+    private static void QuietRefresh(MainForm form, string state)
+    {
+        Application.DoEvents(); form.Update();
+        for (int i = 0; i < 3; i++) foreach (string step in new[] { "UpdateChartAndReadings", "UpdateTestPanel", "UpdateButtons" }) typeof(MainForm).GetMethod(step, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
+        string dirty = String.Join(", ", Everything(form).Where(c => c.IsHandleCreated && c.Visible && GetUpdateRect(c.Handle, IntPtr.Zero, false)).Select(c => c.GetType().Name + " " + c.Text));
+        Check(dirty.Length == 0, "Periodic refresh repaints nothing while values are unchanged, " + state + (dirty.Length == 0 ? "" : ": " + dirty));
+    }
+    private static void Pointer(Control target, bool enter) { typeof(Control).GetMethod(enter ? "OnMouseEnter" : "OnMouseLeave", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(target, new object[] { EventArgs.Empty }); }
+    // Boxes that accept a value light up under the mouse; locked ones stay gray.
+    private static void FieldLook(MainForm form, bool ready)
+    {
+        string state = ready ? "ready" : "locked"; ThemeComboBox mode = (ThemeComboBox)ChannelField<ComboBox>(form, 1, "loadMode");
+        Color rest = UiTheme.Field(ready, false), lit = UiTheme.Field(ready, true);
+        foreach (string name in new[] { "loadCurrent", "loadCutoff" })
+        {
+            FlexibleNumericUpDown field = ChannelField<FlexibleNumericUpDown>(form, 1, name); Control text = field.Controls.OfType<TextBoxBase>().Single();
+            Check(field.BackColor == rest && text.BackColor == rest, name + " shows it is " + state);
+            Pointer(text, true); Check(field.BackColor == lit && text.BackColor == lit, name + " under the mouse while " + state);
+            typeof(MainForm).GetMethod("UpdateTestPanel", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
+            Check(field.BackColor == lit, name + " keeps its mouse color through a periodic refresh while " + state);
+            if (!field.ClientRectangle.Contains(field.PointToClient(Control.MousePosition))) { Pointer(text, false); Check(field.BackColor == rest, name + " returns to its normal color while " + state); }
+        }
+        Check(mode.FieldColor == rest, "Mode list shows it is " + state); Pointer(mode, true); Check(mode.FieldColor == lit, "Mode list under the mouse while " + state); Pointer(mode, false); Check(mode.FieldColor == rest, "Mode list returns to its normal color while " + state);
+        if (!ready) return;
+        ChannelTestPanel panel = Field<Dictionary<int, ChannelTestPanel>>(form, "channelTests")[1]; FlexibleNumericUpDown current = ChannelField<FlexibleNumericUpDown>(form, 1, "loadCurrent");
+        panel.RefreshState(null, true, true, true); Check(!current.InputEnabled && !mode.Enabled && current.BackColor == rest && mode.FieldColor == rest, "Boxes are locked without flashing while a command is being sent");
+        panel.RefreshState(null, true, false, true); Check(current.InputEnabled && mode.Enabled, "Boxes unlock after the command");
+        Check(UiTheme.Field(true, true) != UiTheme.Field(true, false) && UiTheme.Field(false, true) == UiTheme.Field(false, false), "Only usable boxes have a mouse color");
+    }
+    private static void CompactWindow(MainForm form, string picture)
+    {
+        int w = form.ClientSize.Width, h = form.ClientSize.Height;
+        Check(new[] { new Point(w - 2, h - 2), new Point(w - 12, h - 12), new Point(w - 24, h - 24), new Point(w - 24, h - 2), new Point(w - 2, h - 24) }.All(p => MouseHit(form, p) == 17), "Bottom-right grip resizes diagonally over a 24 pixel square");
+        Check(MouseHit(form, new Point(w - 3, h / 2)) == 11 && MouseHit(form, new Point(2, h / 2)) == 10 && MouseHit(form, new Point(w / 2, h - 3)) == 15 && MouseHit(form, new Point(2, h - 3)) == 16, "Side and bottom edges are grabbable beyond the one pixel border");
+        Button toggle = Field<Button>(form, "logToggle"); Rectangle area = form.RectangleToClient(toggle.RectangleToScreen(toggle.ClientRectangle));
+        Check(area.Right <= w - 25 && MouseHit(form, new Point(area.Right - 2, area.Top + area.Height / 2)) == 1, "Log button stays clickable beside the grip");
+        TableLayoutPanel gauges = Field<TableLayoutPanel>(form, "gaugesHost"), settings = Field<TableLayoutPanel>(form, "testLayout");
+        int full = Field<int>(form, "fullHeight");
+        form.Height = full - 40; Application.DoEvents(); Check(!gauges.Visible || gauges.PointToScreen(new Point(0, gauges.Height)).Y <= gauges.Parent.Parent.PointToScreen(new Point(0, gauges.Parent.Parent.ClientSize.Height)).Y, "Gauges are never shown cut off");
+        form.Size = form.MinimumSize; Application.DoEvents();
+        Control side = settings.Parent.Parent;
+        Check(!gauges.Visible && form.Height < full && settings.PointToScreen(new Point(0, settings.Height)).Y <= side.PointToScreen(new Point(0, side.ClientSize.Height)).Y, "Smallest window hides the gauges and keeps every test setting");
+        Check(Field<ChartPanel>(form, "chart").Height >= 200, "Graph stays usable in the smallest window"); Save(form, picture);
+        form.Height = full; Application.DoEvents(); Check(gauges.Visible, "Gauges return when the window is enlarged");
+        form.WindowState = FormWindowState.Maximized; Application.DoEvents();
+        Check(gauges.Visible && MouseHit(form, new Point(form.ClientSize.Width - 12, form.ClientSize.Height - 12)) != 17 && !form.Controls.OfType<ResizeGrip>().Single().Visible, "Maximized window has no resize grip");
+        form.WindowState = FormWindowState.Normal; Application.DoEvents();
+        Check(gauges.Visible && form.Controls.OfType<ResizeGrip>().Single().Visible, "Restored window shows the grip again");
+    }
     private static void Tick(MainForm form)
     {
         Task task = (Task)typeof(MainForm).GetMethod("MonitorAsync", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(form, null);
@@ -869,7 +942,7 @@ internal static class SmokeTests
             Check(toggle.StateText == "Açık", "Light theme switch uses a text label rather than a sun icon");
             Check(Field<Label>(form, "channelStatus").Text == "" && Field<Label[]>(form, "readings")[5].Text == "0,0 s", "Startup has neither ready status nor running test time");
             GroupBox idleGroup = ChannelField<GroupBox>(form, 1, "loadGroup");
-            Check(idleGroup.Enabled && !ChannelField<Button>(form, 1, "loadStart").Enabled && !ChannelField<FlexibleNumericUpDown>(form, 1, "loadCurrent").InputEnabled, "Disconnected labels stay enabled and readable while editing and Start remain locked");
+            Check(idleGroup.Enabled && !ChannelField<Button>(form, 1, "loadStart").Enabled && !ChannelField<FlexibleNumericUpDown>(form, 1, "loadCurrent").InputEnabled, "Disconnected labels stay enabled and readable while editing and Start remain locked"); FieldLook(form, false);
             Check(idleGroup.PointToScreen(new Point(0, idleGroup.Height)).Y <= Field<AnalogGauge>(form, "voltageGauge").PointToScreen(Point.Empty).Y, "Startup frame fits above gauges without clipping");
             Check(((ThemeComboBox)ChannelField<ComboBox>(form, 1, "loadMode")).AlignRight && ChannelField<NumericUpDown>(form, 1, "stepMilliseconds").Minimum == 50, "Mode text is right aligned and step editor starts at 50ms");
             Field<Button>(form, "logToggle").PerformClick();
@@ -894,7 +967,7 @@ internal static class SmokeTests
             }
             FlexibleNumericUpDown level = ChannelField<FlexibleNumericUpDown>(form, 1, "loadCurrent"); decimal reference = level.Value;
             level.UpButton(); level.DownButton();
-            Check(level.ReadOnly && level.Value == reference && level.ForeColor == UiTheme.Muted, "Locked numeric controls are readable and cannot change via spinner");
+            Check(level.ReadOnly && level.Value == reference && level.ForeColor == UiTheme.LockedInk && level.BackColor == UiTheme.Disabled, "Locked numeric controls are readable and cannot change via spinner");
             Save(form, Path.Combine(folder, "duzeltme-koyu-calisiyor.png"));
             ChannelField<Button>(form, 1, "loadStop").PerformClick(); WaitUi(form); string duration = Field<Label[]>(form, "readings")[5].Text; Tick(form); Tick(form);
             Check(duration != "0,0 s" && Field<Label[]>(form, "readings")[5].Text == duration, "Test time starts with the test and freezes on stop");
@@ -1029,7 +1102,7 @@ internal static class SmokeTests
         using (MainForm form = new MainForm(service, () => new string[0]))
         {
             Field<System.Windows.Forms.Timer>(form, "monitor").Stop(); form.Show(); Application.DoEvents();
-            Field<ComboBox>(form, "ports").SelectedItem = DemoPort.DualName; Field<Button>(form, "connect").PerformClick(); WaitUi(form);
+            Field<ComboBox>(form, "ports").SelectedItem = DemoPort.DualName; Field<Button>(form, "connect").PerformClick(); WaitUi(form); Check(form.Size == new Size(1100, 728), "Window opens compact at 1100 x 728 and stays there when a two-channel device connects");
             Dictionary<int, ChannelTestPanel> panels = Field<Dictionary<int, ChannelTestPanel>>(form, "channelTests");
             Check(panels[1].Visible && panels[2].Visible && ChannelField<GroupBox>(form, 1, "loadGroup").Visible && ChannelField<GroupBox>(form, 2, "loadGroup").Visible, "Both channel settings are visible together for a dual-channel device");
             Check(Field<Control>(form, "secondMeasurements").Visible && Field<TableLayoutPanel>(form, "dashboard").RowStyles[1].Height == 128, "Dual device exposes two digital measurement rows");
@@ -1075,10 +1148,10 @@ internal static class SmokeTests
             ChannelField<RadioButton>(form,2,"constantChoice").Checked=true;
             Field<ComboBox>(form, "y2Axis").SelectedItem = "Güç [W]";
             form.ClientSize = new Size(1340, 1040); Application.DoEvents(); Save(form, Path.Combine(folder, "demo-cift-kanal-ayarlar.png"));
-            Field<Button>(form, "logToggle").PerformClick(); form.Size = form.MinimumSize; Application.DoEvents();
+            Field<Button>(form, "logToggle").PerformClick(); form.Size = new Size(form.MinimumSize.Width, Field<int>(form, "fullHeight")); Application.DoEvents();
             ScrollableControl sidebar = (ScrollableControl)Field<Panel>(form, "sidebarContent").Parent;
             Panel secondGauge = Field<Panel>(form, "secondGaugePanel");
-            Check(!sidebar.AutoScroll && !sidebar.VerticalScroll.Visible && secondGauge.PointToScreen(new Point(0, secondGauge.Height)).Y <= sidebar.PointToScreen(new Point(0, sidebar.ClientSize.Height)).Y, "Minimum window size fits both channels' indicators without sidebar scrolling"); Save(form, Path.Combine(folder, "demo-cift-kanal-kucuk.png"));
+            Check(!sidebar.AutoScroll && !sidebar.VerticalScroll.Visible && secondGauge.PointToScreen(new Point(0, secondGauge.Height)).Y <= sidebar.PointToScreen(new Point(0, sidebar.ClientSize.Height)).Y, "Full layout height fits both channels' indicators without sidebar scrolling"); Save(form, Path.Combine(folder, "demo-cift-kanal-kucuk.png"));
             Field<RadioButton>(form, "batteryChoice").Checked = true;
             Check(panels[1].BatterySelected && panels[2].BatterySelected && ChannelField<GroupBox>(form, 1, "batteryGroup").Visible && ChannelField<GroupBox>(form, 2, "batteryGroup").Visible, "Battery view exposes both idle channel editors");
             ChannelField<NumericUpDown>(form, 1, "batteryCurrent").Value = 0.6m; ChannelField<NumericUpDown>(form, 2, "batteryCurrent").Value = 0.8m;
@@ -1094,6 +1167,27 @@ internal static class SmokeTests
             Field<Button>(form, "disconnect").PerformClick(); WaitUi(form);
             Field<ComboBox>(form, "ports").SelectedItem = DemoPort.SingleName; Field<Button>(form, "connect").PerformClick(); WaitUi(form);
             Check(!panels[2].Visible && !Field<Control>(form, "secondMeasurements").Visible && !graphChannel.Enabled && graphChannel.StateText == "CH1", "Single-channel identity hides the second editor and second measurement row");
+            string[] currentBoxes = { "loadCurrent", "loadStep", "batteryCurrent" };
+            Check(currentBoxes.All(n => ChannelField<NumericUpDown>(form, 1, n).Maximum == 40), "UTL8211+ current boxes allow 40 A");
+            ChannelField<RadioButton>(form, 1, "constantChoice").Checked = true;
+            ComboBox singleMode = ChannelField<ComboBox>(form, 1, "loadMode");
+            singleMode.SelectedItem = LoadMode.CP; Check(ChannelField<NumericUpDown>(form, 1, "loadCurrent").Maximum == 400, "UTL8211+ power box allows 400 W");
+            ChannelField<NumericUpDown>(form, 1, "loadCurrent").Value = 300; singleMode.SelectedItem = LoadMode.CC;
+            foreach (string n in currentBoxes) ChannelField<NumericUpDown>(form, 1, n).Value = 30;
+            Field<Button>(form, "disconnect").PerformClick(); WaitUi(form);
+            Field<ComboBox>(form, "ports").SelectedItem = DemoPort.DualName; Field<Button>(form, "connect").PerformClick(); WaitUi(form);
+            Check(new[] { 1, 2 }.All(ch => currentBoxes.All(n => ChannelField<NumericUpDown>(form, ch, n).Maximum == 20)), "UTL8212+ current boxes stop at 20 A on both channels");
+            Check(currentBoxes.All(n => ChannelField<NumericUpDown>(form, 1, n).Value == 20) && panels[1].CurrentPlan.CurrentA == 20, "A 30 A setting drops to 20 A when a UTL8212+ connects");
+            ComboBox modeBox = ChannelField<ComboBox>(form, 1, "loadMode");
+            modeBox.SelectedItem = LoadMode.CV; Check(ChannelField<NumericUpDown>(form, 1, "loadCurrent").Maximum == 150, "The 20 A limit does not affect CV");
+            modeBox.SelectedItem = LoadMode.CP; Check(ChannelField<NumericUpDown>(form, 1, "loadCurrent").Maximum == 200 && ChannelField<NumericUpDown>(form, 1, "loadCurrent").Value == 200, "UTL8212+ power box stops at 200 W and lowers a 300 W setting");
+            modeBox.SelectedItem = LoadMode.CR; Check(ChannelField<NumericUpDown>(form, 1, "loadCurrent").Minimum == 0.05m && ChannelField<NumericUpDown>(form, 1, "loadCurrent").Maximum == 7500, "Resistance box follows the 0.05-7500 ohm range");
+            modeBox.SelectedItem = LoadMode.CC; Check(ChannelField<NumericUpDown>(form, 1, "loadCurrent").Maximum == 20, "Returning to CC keeps the 20 A limit");
+            QuietRefresh(form, "two channels idle"); FieldLook(form, true);
+            // A window the user shrank stays shrunk when the two-channel device reconnects.
+            form.Size = form.MinimumSize; Application.DoEvents();
+            Field<Button>(form, "disconnect").PerformClick(); WaitUi(form); Field<Button>(form, "connect").PerformClick(); WaitUi(form);
+            Check(form.Size == form.MinimumSize && !Field<TableLayoutPanel>(form, "gaugesHost").Visible, "Reconnecting keeps the compact window without gauges");
             form.Close(); PumpUntil(() => form.IsDisposed);
         }
     }
@@ -1152,7 +1246,7 @@ internal static class SmokeTests
             Check(!controller.IsRunning(1) && controller.State(1).OutputOffConfirmed, "Battery stop confirms output off");
             Field<Button>(form, "disconnect").PerformClick(); WaitUi(form);
             choices.SelectedItem = DemoPort.DualName; Field<Button>(form, "connect").PerformClick(); WaitUi(form); Tick(form);
-            Check(Field<Panel>(form, "secondGaugePanel").Visible, "Dual channel gauge pairs");
+            form.Height = Field<int>(form, "fullHeight"); Application.DoEvents(); Check(Field<Panel>(form, "secondGaugePanel").Visible, "Dual channel gauge pairs");
             Field<RadioButton>(form, "loadChoice").Checked = true;
             Check(Field<ChartPanel>(form, "chart").XQuantity == PlotQuantity.Current && Field<ChartPanel>(form, "chart").Y1Quantity == PlotQuantity.Voltage, "Classical defaults restored to current and voltage");
             Field<RadioButton>(form, "sweepChoice").Checked = true;

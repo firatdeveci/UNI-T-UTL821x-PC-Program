@@ -44,6 +44,7 @@ internal sealed class ProtocolPort : IPort
     {
         Commands.Add(channel + ":" + command);
         if (command.StartsWith("CURR:RANGE ")) { LowRange = command.EndsWith("MIN"); return; }
+        if (command == SerialConnection.ShortcutOffCommand) return;
         if (command.StartsWith("CHANnel ")) { channel = Int32.Parse(command.Substring(8)); return; }
         if (command.StartsWith("CURR ") || command.StartsWith("VOLT ") || command.StartsWith("RES ") || command.StartsWith("POW "))
         {
@@ -281,6 +282,86 @@ internal static class LoadTestsChecks
         runner.Start(1,Sweep(5m,1m)); await runner.Completion(1);
         Check(runner.State(1).Error == null && runner.State(1).VerifiedA == 5 && !port.LowRange && runner.State(1).OutputOffConfirmed, "Sweep also passes beyond 4.3A with target-selected high range");
         await connection.DisconnectAsync();
+        foreach(string model in new[] {"UTL8211+","UTL8212+"})
+        {
+            decimal most = model == "UTL8211+" ? 40m : 20m;
+            // 6 V keeps the full rated current inside the 400 W / 200 W rating.
+            port = new ProtocolPort { Model = model, Voltage = c => 6 }; connection = await Connect(port); runner = new LoadTestController(connection);
+            foreach(TestKind kind in new[] {TestKind.ConstantCurrent,TestKind.CurrentSweep,TestKind.BatteryVoltage,TestKind.BatteryTime})
+            {
+                bool refused = false;
+                try { runner.Start(1,new TestPlan { Kind = kind, CurrentA = most + 0.001m, StepA = most, CutoffV = 5, DurationSeconds = 60 }); } catch(ArgumentException) { refused = true; }
+                Check(refused && !port.EverOn && port.References.Count == 0, model + " refuses more than its rated current: " + kind);
+            }
+            runner.Start(1,Sweep(most,most)); await runner.Completion(1);
+            Check(runner.State(1).Error == null && runner.State(1).VerifiedA == (double)most && runner.State(1).OutputOffConfirmed, model + " accepts its full rated current");
+            await connection.PrepareTestAsync(1,false,CancellationToken.None);
+            bool blocked = false;
+            try { await connection.ApplyReferenceAndMeasureAsync(1,(double)most+0.001,false,CancellationToken.None); } catch(ArgumentOutOfRangeException) { blocked = true; }
+            Check(blocked, model + " connection layer blocks excess current");
+            decimal watts = model == "UTL8211+" ? 400m : 200m;
+            foreach(var limit in new[] { new { Mode = LoadMode.CR, Low = 0.05m, High = 7500m }, new { Mode = LoadMode.CP, Low = 0.01m, High = watts } })
+            {
+                foreach(decimal bad in new[] { limit.Low - 0.01m, limit.High + 0.01m })
+                {
+                    int sent = port.References.Count; bool refused = false, listRefused = false, wireRefused = false;
+                    try { runner.Start(1,new TestPlan { Kind = TestKind.ConstantCurrent, Mode = limit.Mode, CurrentA = 1, Level = bad, StepA = 0.1m, CutoffV = 5 }); } catch(ArgumentException) { refused = true; }
+                    var steps = new StepList { Mode = limit.Mode, Count = 1 }; steps.Rows[0].Value = bad;
+                    try { steps.Validate(model == "UTL8212+"); } catch(ArgumentException) { listRefused = true; }
+                    if(bad == 0) wireRefused = true;
+                    else try { await connection.ApplyReferenceAndMeasureAsync(1,(double)bad,false,CancellationToken.None,limit.Mode); } catch(ArgumentOutOfRangeException) { wireRefused = true; }
+                    Check(refused && listRefused && wireRefused && port.References.Count == sent, model + " refuses " + limit.Mode + " " + bad);
+                }
+                foreach(decimal good in new[] { limit.Low, limit.High })
+                {
+                    new TestPlan { Kind = TestKind.ConstantCurrent, Mode = limit.Mode, CurrentA = 1, Level = good, StepA = 0.1m, CutoffV = 5 }.Validate(model == "UTL8212+");
+                    var steps = new StepList { Mode = limit.Mode, Count = 1 }; steps.Rows[0].Value = good; steps.Validate(model == "UTL8212+");
+                    ControlledFrame applied = await connection.ApplyReferenceAndMeasureAsync(1,(double)good,false,CancellationToken.None,limit.Mode);
+                    Check(applied.ReadbackA == (double)good, model + " accepts " + limit.Mode + " " + good);
+                }
+            }
+            await connection.DisconnectAsync();
+        }
+        foreach(string model in new[] {"UTL8211+","UTL8212+"})
+        {
+            bool dual = model == "UTL8212+"; int ch = dual ? 2 : 1; double rated = dual ? 200 : 400;
+            // The simulated current equals the reference, so the voltage sets the power.
+            var over = new List<TestPlan>();
+            foreach(LoadMode mode in new[] {LoadMode.CC,LoadMode.CV,LoadMode.CR}) over.Add(new TestPlan { Kind = TestKind.ConstantCurrent, Mode = mode, CurrentA = 10, Level = 10, StepA = 0.1m });
+            over.Add(Sweep(12,2,0));
+            over.Add(new TestPlan { Kind = TestKind.BatteryVoltage, CurrentA = 10, StepA = 0.1m, CutoffV = 5 });
+            over.Add(new TestPlan { Kind = TestKind.BatteryTime, CurrentA = 10, StepA = 0.1m, DurationSeconds = 30 });
+            foreach(LoadMode mode in new[] {LoadMode.CC,LoadMode.CV,LoadMode.CR}) { var steps = new StepList { Mode = mode, Count = 2 }; steps.Rows[0].Value = 1; steps.Rows[0].Milliseconds = 250; steps.Rows[1].Value = 10; steps.Rows[1].Milliseconds = 30000; over.Add(new TestPlan { Kind = TestKind.List, Steps = steps }); }
+            foreach(TestPlan plan in over)
+            {
+                LoadMode mode = plan.Kind == TestKind.List ? plan.Steps.Mode : plan.ActiveMode; string name = model + " " + plan.Kind + " " + mode;
+                port = new ProtocolPort { Model = model, Mode = LoadModes.Command(mode), Voltage = c => rated / 10 + 0.01 }; connection = await Connect(port); runner = new LoadTestController(connection);
+                runner.Start(ch,plan); await Task.WhenAny(runner.Completion(ch),Task.Delay(4000)); bool ended = !runner.IsRunning(ch); await runner.StopAsync(ch);
+                LoadTestState state = runner.State(ch);
+                Check(ended && state.Error == null && state.StopReason.StartsWith("Güç sınırı aşıldı") && state.OutputOffConfirmed && !port.Input[ch] && port.References.Last() == 10, name + " above rated power turns the load off: " + state.StopReason);
+                await connection.DisconnectAsync();
+            }
+            foreach(var hold in new[] { new { Mode = LoadMode.CC, Level = 10m, Bias = 0.0, Stops = false }, new { Mode = LoadMode.CP, Level = (decimal)rated, Bias = rated * 0.015, Stops = false }, new { Mode = LoadMode.CP, Level = (decimal)rated, Bias = rated * 0.025, Stops = true } })
+            {
+                // CC runs exactly at the rating; CP reports the rating plus a measurement error.
+                port = new ProtocolPort { Model = model, Mode = LoadModes.Command(hold.Mode), PowerBias = hold.Bias, Voltage = c => hold.Mode == LoadMode.CP ? 1 : rated / 10 }; connection = await Connect(port); runner = new LoadTestController(connection);
+                runner.Start(ch,new TestPlan { Kind = TestKind.ConstantCurrent, Mode = hold.Mode, CurrentA = 10, Level = hold.Level, StepA = 0.1m });
+                await Task.WhenAny(runner.Completion(ch),Task.Delay(700)); bool ended = !runner.IsRunning(ch); await runner.StopAsync(ch);
+                Check(port.EverOn && ended == hold.Stops && runner.State(ch).OutputOffConfirmed && runner.State(ch).StopReason.StartsWith("Güç sınırı") == hold.Stops, model + " " + hold.Mode + " at rated power, bias " + hold.Bias + " W");
+                await connection.DisconnectAsync();
+            }
+        }
+        port = new ProtocolPort { Voltage = c => c == 2 ? 30 : 12 }; connection = await Connect(port); runner = new LoadTestController(connection);
+        runner.Start(1,new TestPlan { Kind = TestKind.ConstantCurrent, CurrentA = 1, StepA = 0.1m }); runner.Start(2,new TestPlan { Kind = TestKind.ConstantCurrent, CurrentA = 10, StepA = 0.1m });
+        await Task.WhenAny(runner.Completion(2),Task.Delay(4000));
+        Check(!runner.IsRunning(2) && !port.Input[2] && runner.IsRunning(1) && port.Input[1], "CH2 power stop leaves CH1 running");
+        await runner.StopAsync(1); await connection.DisconnectAsync();
+        port = new ProtocolPort { MeasuredFraction = 0.5, Voltage = c => 60 }; connection = await Connect(port); runner = new LoadTestController(connection);
+        runner.Start(1,Sweep(10,10,0)); await runner.Completion(1);
+        Check(runner.State(1).Error == null && runner.State(1).StopReason.StartsWith("Güç sınırı aşıldı") && runner.State(1).OutputOffConfirmed, "Power limit also acts while a sweep step is being reread");
+        await connection.DisconnectAsync();
+        I18n.SetLanguage(true); string english = I18n.Text(LoadModes.PowerStop(228,true)); I18n.SetLanguage(false);
+        Check(english == "Power limit exceeded: 228.00 W > 200 W", "Power stop is translated: " + english);
         foreach(string model in new[] {"UTL8211+","UTL8212+"})
         foreach(bool low in new[] {true,false})
         {
