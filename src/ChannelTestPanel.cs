@@ -110,6 +110,8 @@ namespace UniLoad
                     SetLoadLevel(levels[(int)(LoadMode)loadMode.SelectedItem]); Changed();
                 };
             }
+            // "min" is wider than the other units; the same width on every row keeps the boxes aligned.
+            if (battery) foreach (NumericUpDown numeric in new[] { cutoff, middle, level }) ((TableLayoutPanel)numeric.Parent).ColumnStyles[1].Width = 32;
             foreach (NumericUpDown numeric in new[] { cutoff, middle, level }) numeric.ValueChanged += (s, e) => Changed();
             first.CheckedChanged += (s, e) => { if (first.Checked) KindChanged(battery); };
             second.CheckedChanged += (s, e) => { if (second.Checked) KindChanged(battery); };
