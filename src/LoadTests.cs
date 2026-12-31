@@ -24,12 +24,15 @@ namespace UniLoad
         public decimal Reference { get { return LoadModes.Quantize(ActiveMode, ActiveMode == LoadMode.CC ? CurrentA : Level); } }
         public bool IsBattery { get { return Kind == TestKind.BatteryVoltage || Kind == TestKind.BatteryTime; } }
         public StepList Steps; public TestPlan Copy() { var p=(TestPlan)MemberwiseClone(); if(Steps!=null)p.Steps=Steps.Copy(); return p; }
-        public void Validate()
+        public void Validate(bool dual = false)
         {
-            if(Kind==TestKind.List){Steps.Validate(false);return;}
+            if(Kind==TestKind.List){Steps.Validate(dual);return;}
+            if (ActiveMode == LoadMode.CC && dual && CurrentA > LoadModes.Maximum(LoadMode.CC, true)) throw new ArgumentException("UTL8212+ için akım kanal başına en fazla 20 A olabilir.");
             if (Kind == TestKind.CurrentSweep && (StepA < 0.01m || CurrentA < 0.01m)) throw new ArgumentException("Yükleme testinde akım adımı ve hedef akım en az 0,010 A olmalı.");
             if (Kind == TestKind.CurrentSweep && (StepMilliseconds < 50 || StepMilliseconds > 50000)) throw new ArgumentException("Adım Süresi 50–50000 ms olmalı.");
-            if (Reference <= 0 || (ActiveMode == LoadMode.CC ? CurrentA <= 0 || CurrentA > 40 : Level <= 0 || Level > LoadModes.EditorMaximum(ActiveMode)) || StepA <= 0 || !MeasurementSample.IsFinite(CutoffV) || CutoffV < 0 || CutoffV > 150 ||
+            if (ActiveMode == LoadMode.CR && (Level < LoadModes.Minimum(LoadMode.CR) || Level > LoadModes.Maximum(LoadMode.CR, dual))) throw new ArgumentException("Yük direnci 0,05–7500 Ω olmalı.");
+            if (ActiveMode == LoadMode.CP && Level > LoadModes.Maximum(LoadMode.CP, dual)) throw new ArgumentException(dual ? "UTL8212+ için güç kanal başına en fazla 200 W olabilir." : "UTL8211+ için güç en fazla 400 W olabilir.");
+            if (Reference <= 0 || (ActiveMode == LoadMode.CC ? CurrentA <= 0 || CurrentA > 40 : Level <= 0 || Level > LoadModes.Maximum(ActiveMode, dual)) || StepA <= 0 || !MeasurementSample.IsFinite(CutoffV) || CutoffV < 0 || CutoffV > 150 ||
                 (Kind == TestKind.BatteryTime && (!MeasurementSample.IsFinite(DurationSeconds) || DurationSeconds <= 0 || DurationSeconds > 86400)))
                 throw new ArgumentException("Akım, adım, kesme gerilimi ve süre değerlerini kontrol edin.");
         }
@@ -96,7 +99,7 @@ namespace UniLoad
         public Task Completion(int channel) { lock (sync) { Run run; return runs.TryGetValue(channel, out run) ? run.Completion : Task.FromResult(0); } }
         public void Start(int channel, TestPlan configuration)
         {
-            TestPlan plan = configuration.Copy(); plan.Validate(); if(plan.Kind==TestKind.List)plan.Steps.Validate(connection.Identity.ChannelCount==2);
+            TestPlan plan = configuration.Copy(); plan.Validate(connection.IsDual);
             if (!connection.IsOpen || channel < 1 || channel > connection.Identity.ChannelCount) throw new InvalidOperationException("Önce uygun cihaza bağlanın.");
             lock (sync)
             {
@@ -122,7 +125,7 @@ namespace UniLoad
             EventHandler<TestUpdateEventArgs> handler = Updated;
             if (handler != null) { LoadTestState snapshot; lock (run.Sync) snapshot = run.State.Copy(); handler(this, new TestUpdateEventArgs { Channel = channel, State = snapshot, Sample = sample, PlotSample = plot }); }
         }
-        private async Task<ControlledFrame> ReadSweepStepAsync(int channel, ControlledFrame frame, decimal reference, decimal increment, double cutoff, CancellationToken token)
+        private async Task<ControlledFrame> ReadSweepStepAsync(int channel, ControlledFrame frame, decimal reference, decimal increment, double cutoff, double powerLimit, CancellationToken token)
         {
             // A successful serial response can still contain the previous ADC sample.
             // Keep this setpoint unchanged until a real reading belongs to this step.
@@ -133,6 +136,7 @@ namespace UniLoad
             {
                 token.ThrowIfCancellationRequested();
                 if (cutoff > 0 && frame.Sample.Voltage <= cutoff) return frame;
+                if (frame.Sample.Power > powerLimit) return frame;
                 if (waiting.ElapsedMilliseconds >= 1500)
                     throw new TimeoutException(String.Format(CultureInfo.CurrentCulture, "Akım adımı okunamadı: ayar {0:0.000} A, son ölçüm {1:0.000} A. Sonraki adıma geçilmedi.", reference, frame.Sample.Current));
                 await Task.Delay(10, token);
@@ -148,6 +152,7 @@ namespace UniLoad
             Stopwatch clock = new Stopwatch();
             CancellationTokenSource deadline = null;
             double previousSeconds = 0, previousCurrent = 0;
+            bool dual = connection.IsDual; double powerLimit = LoadModes.PowerLimit(plan.ActiveMode, dual);
             try
             {
                 await connection.PrepareTestAsync(channel, plan.IsBattery, token, plan.ActiveMode, plan.ActiveMode == LoadMode.CC ? (decimal?)plan.CurrentA : null);
@@ -181,7 +186,7 @@ namespace UniLoad
                     if (enableInput) inputEnabled = true;
                     token.ThrowIfCancellationRequested();
                     if (plan.Kind == TestKind.CurrentSweep && applying && reference > 0)
-                        frame = await ReadSweepStepAsync(channel, frame, reference, reference - appliedReference, plan.CutoffV, token);
+                        frame = await ReadSweepStepAsync(channel, frame, reference, reference - appliedReference, plan.CutoffV, powerLimit, token);
                     if (applying) { appliedReference = reference; stepStarted = frame.TickTimestamp; verifiedReference = frame.ReadbackA; }
                     double seconds = clock.Elapsed.TotalSeconds;
                     frame.Sample.TimeSeconds = seconds;
@@ -196,6 +201,7 @@ namespace UniLoad
                     }
                     previousSeconds = seconds; previousCurrent = current;
                     Publish(channel, run, frame.Sample, plan.Kind != TestKind.CurrentSweep || applying);
+                    if (frame.Sample.Power > powerLimit) { reason = LoadModes.PowerStop(frame.Sample.Power, dual); break; }
                     if (plan.Kind != TestKind.BatteryTime && voltageCutoffEnabled && frame.Sample.Voltage <= plan.CutoffV) { reason = "Kesme gerilimi"; break; }
                     if (plan.Kind == TestKind.CurrentSweep && reference >= plan.CurrentA) { reason = "Hedef akıma ulaşıldı"; break; }
                     first = false;

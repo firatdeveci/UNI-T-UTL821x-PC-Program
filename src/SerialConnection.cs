@@ -104,6 +104,7 @@ namespace UniLoad
     public sealed partial class SerialConnection
     {
         public const int RequiredBaudRate = 115200;
+        public const string ShortcutOffCommand = "CHANnel:SHORtcut OFF";
         private readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
         private readonly Func<string, int, IPort> factory;
         private IPort port;
@@ -113,6 +114,7 @@ namespace UniLoad
         public int BaudRate { get; private set; }
         public DeviceIdentity Identity { get; private set; }
         public bool IsOpen { get { return port != null && port.IsOpen && Identity != null; } }
+        public bool IsDual { get { DeviceIdentity device = Identity; return device != null && device.ChannelCount == 2; } }
         public bool IsDemo { get { return port is DemoPort; } }
         public SerialConnection() : this((name, baud) => DemoPort.IsDemoName(name) ? (IPort)new DemoPort(name) : new HardwarePort(name, baud)) { }
         public SerialConnection(Func<string, int, IPort> portFactory) { factory = portFactory; }
@@ -136,6 +138,13 @@ namespace UniLoad
                         token.ThrowIfCancellationRequested();
                         DeviceIdentity identity = DeviceIdentity.Parse(QueryCore(candidate, "*IDN?", token));
                         token.ThrowIfCancellationRequested();
+                        if (identity.ChannelCount == 2)
+                        {
+                            // Other PC programs may leave shortcut addressing ON (until power-off). In that mode
+                            // queries answer "CH1;CH2" and commands need a CHx parameter; this program uses CHANnel n.
+                            Emit("TX", ShortcutOffCommand);
+                            candidate.WriteCommand(ShortcutOffCommand);
+                        }
                         port = candidate; PortName = name; BaudRate = baud; Identity = identity;
                     }
                     catch { try { candidate.Dispose(); } catch { } throw; }
@@ -229,7 +238,7 @@ namespace UniLoad
 
         public async Task<MeasurementSample> ReadMeasurementAsync(int channel, double seconds, CancellationToken token)
         {
-            return MeasurementSample.Parse(await QueryChannelAsync(channel, "MEAS:REAL?", token), seconds);
+            return MeasurementSample.Parse(MeasurementSample.SelectChannel(await QueryChannelAsync(channel, "MEAS:REAL?", token), channel), seconds);
         }
         public async Task PrepareTestAsync(int channel, bool battery, CancellationToken token, LoadMode loadMode = LoadMode.CC, decimal? targetCurrentA = null, bool listRange=false)
         {
@@ -273,7 +282,7 @@ namespace UniLoad
         }
         internal async Task<ControlledFrame> SetReferenceAsync(int channel,double amperes,bool enableInput,CancellationToken token,LoadMode mode)
         {
-            if (!MeasurementSample.IsFinite(amperes) || amperes < 0 || amperes > (double)LoadModes.EditorMaximum(mode)) throw new ArgumentOutOfRangeException("amperes");
+            if (!MeasurementSample.IsFinite(amperes) || amperes < (double)LoadModes.Minimum(mode) || amperes > (double)LoadModes.Maximum(mode, IsDual)) throw new ArgumentOutOfRangeException("amperes");
             amperes = (double)LoadModes.Quantize(mode, (decimal)amperes);
             long written = 0; double verified = 0;
             await gate.WaitAsync(token);
@@ -323,7 +332,7 @@ namespace UniLoad
                 {
                     token.ThrowIfCancellationRequested(); SelectTestChannel(channel);
                     long timestamp = Stopwatch.GetTimestamp();
-                    return new ControlledFrame { Sample = MeasurementSample.Parse(QueryCore(port, "MEAS:REAL?", token), 0), TickTimestamp = timestamp, MeasurementTimestamp = timestamp };
+                    return new ControlledFrame { Sample = MeasurementSample.Parse(MeasurementSample.SelectChannel(QueryCore(port, "MEAS:REAL?", token), channel), 0), TickTimestamp = timestamp, MeasurementTimestamp = timestamp };
                 });
             }
             finally { gate.Release(); }

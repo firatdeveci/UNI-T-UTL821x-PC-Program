@@ -149,7 +149,7 @@ namespace UniLoad
         }
         public void WriteCommand(string command)
         {
-            if (command.StartsWith("CURR:RANGE ", StringComparison.OrdinalIgnoreCase)) { GetChannel(selected); return; }
+            if (command.StartsWith("CURR:RANGE ", StringComparison.OrdinalIgnoreCase) || command == SerialConnection.ShortcutOffCommand) { GetChannel(selected); return; }
             string[] parts = command.Trim().Split(' ');
             if (parts.Length == 2 && parts[0].Equals("MODE", StringComparison.OrdinalIgnoreCase))
             {

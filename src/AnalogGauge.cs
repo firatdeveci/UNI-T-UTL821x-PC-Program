@@ -24,6 +24,7 @@ namespace UniLoad
         }
         public void SetMeasurement(double value)
         {
+            double shownValue = Value, shownMaximum = Maximum;
             Value = value;
             if (MeasurementSample.IsFinite(value) && !IsScaleLocked)
             {
@@ -36,7 +37,7 @@ namespace UniLoad
                 else lowReadings = 0;
                 firstReading = false;
             }
-            Invalidate();
+            if (!Value.Equals(shownValue) || !Maximum.Equals(shownMaximum)) Invalidate();
         }
         public void FreezeScale(double expectedMaximum)
         {
@@ -46,8 +47,8 @@ namespace UniLoad
         public void SetTenStepScale(double basis)
         {
             if (!MeasurementSample.IsFinite(basis)) basis = 0;
-            Maximum = Math.Min(Limit, Math.Max(10, Math.Ceiling(Math.Max(0, basis) / 10) * 10));
-            IsScaleLocked = true; Invalidate();
+            double shown = Maximum; Maximum = Math.Min(Limit, Math.Max(10, Math.Ceiling(Math.Max(0, basis) / 10) * 10));
+            IsScaleLocked = true; if (!Maximum.Equals(shown)) Invalidate();
         }
         public void ResetScale() { IsScaleLocked = false; Maximum = initialMaximum; firstReading = true; lowReadings = 0; Value = Double.NaN; Invalidate(); }
         protected override void OnPaint(PaintEventArgs e)

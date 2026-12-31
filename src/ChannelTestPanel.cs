@@ -24,7 +24,25 @@ namespace UniLoad
         public const int PanelHeight = 184;
         public int Channel { get; private set; }
         public bool BatterySelected { get; private set; }
-        public bool ListSelected, Dual;
+        public bool ListSelected;
+        private bool dual;
+        public bool Dual
+        {
+            get { return dual; }
+            set
+            {
+                if (dual == value) return;
+                dual = value;
+                // Lowering a maximum also lowers a larger value already entered in the box.
+                decimal max = LoadModes.Maximum(LoadMode.CC, dual), shown = loadCurrent.Value;
+                bool previous = loading; loading = true;
+                foreach (LoadMode mode in Enum.GetValues(typeof(LoadMode))) levels[(int)mode] = Math.Min(LoadModes.Maximum(mode, dual), levels[(int)mode]);
+                sweepTarget = Math.Min(max, sweepTarget);
+                loadStep.Maximum = max; batteryCurrent.Maximum = max;
+                loading = previous;
+                SetLoadLevel(shown); SaveSettings();
+            }
+        }
         readonly GroupBox listBox=new GroupBox {Dock=DockStyle.Fill};
         readonly Label progress=new Label{AutoSize=true,Location=new Point(12,23),Tag=I18n.Dynamic};
         readonly Button configure=NewButton("Listeyi Düzenle"),begin=NewButton("Başlat"),end=NewButton("Durdur");
@@ -115,8 +133,8 @@ namespace UniLoad
         {
             bool previous = loading; loading = true;
             LoadMode mode = sweepChoice.Checked ? LoadMode.CC : (LoadMode)loadMode.SelectedItem;
-            loadCurrent.Value = loadCurrent.Minimum; loadCurrent.Maximum = LoadModes.EditorMaximum(mode);
-            loadCurrent.DecimalPlaces = LoadModes.DecimalPlaces(mode); loadCurrent.Minimum = sweepChoice.Checked || loadCurrent.DecimalPlaces == 2 ? 0.01m : 0.001m; loadCurrent.Increment = loadCurrent.Minimum;
+            loadCurrent.Value = loadCurrent.Minimum; loadCurrent.Maximum = LoadModes.Maximum(mode, dual);
+            loadCurrent.DecimalPlaces = LoadModes.DecimalPlaces(mode); loadCurrent.Increment = sweepChoice.Checked || loadCurrent.DecimalPlaces == 2 ? 0.01m : 0.001m; loadCurrent.Minimum = Math.Max(loadCurrent.Increment, LoadModes.Minimum(mode));
             loadCurrent.Value = Math.Min(loadCurrent.Maximum, Math.Max(loadCurrent.Minimum, LoadModes.Quantize(mode, value))); loading = previous;
         }
         private void KindChanged(bool battery)
@@ -175,11 +193,12 @@ namespace UniLoad
             }
             RefreshEditor(); loadGroup.Enabled = batteryGroup.Enabled = true;
             constantChoice.Enabled = sweepChoice.Enabled = voltageCutoffChoice.Enabled = timeCutoffChoice.Enabled = editable;
-            loadMode.Enabled = editable;
-            ((FlexibleNumericUpDown)loadCurrent).SetInputEnabled(editable); ((FlexibleNumericUpDown)loadCutoff).SetInputEnabled(editable); ((FlexibleNumericUpDown)batteryCurrent).SetInputEnabled(editable);
-            ((FlexibleNumericUpDown)loadStep).SetInputEnabled(editable && sweepChoice.Checked);
-            ((FlexibleNumericUpDown)stepMilliseconds).SetInputEnabled(editable && sweepChoice.Checked);
-            ((FlexibleNumericUpDown)batteryCutoff).SetInputEnabled(editable && voltageCutoffChoice.Checked); ((FlexibleNumericUpDown)batteryMinutes).SetInputEnabled(editable && timeCutoffChoice.Checked);
+            bool shortly = connected && !running && busy;
+            ((ThemeComboBox)loadMode).Waiting = shortly; loadMode.Enabled = editable;
+            ((FlexibleNumericUpDown)loadCurrent).SetInputEnabled(editable, shortly); ((FlexibleNumericUpDown)loadCutoff).SetInputEnabled(editable, shortly); ((FlexibleNumericUpDown)batteryCurrent).SetInputEnabled(editable, shortly);
+            ((FlexibleNumericUpDown)loadStep).SetInputEnabled(editable && sweepChoice.Checked, shortly && sweepChoice.Checked);
+            ((FlexibleNumericUpDown)stepMilliseconds).SetInputEnabled(editable && sweepChoice.Checked, shortly && sweepChoice.Checked);
+            ((FlexibleNumericUpDown)batteryCutoff).SetInputEnabled(editable && voltageCutoffChoice.Checked, shortly && voltageCutoffChoice.Checked); ((FlexibleNumericUpDown)batteryMinutes).SetInputEnabled(editable && timeCutoffChoice.Checked, shortly && timeCutoffChoice.Checked);
             loadStart.Enabled = batteryStart.Enabled = editable; loadStop.Enabled = batteryStop.Enabled = connected && running && !busy;
             foreach (Button start in new[] { loadStart, batteryStart }) ColorButton(start, Color.FromArgb(21, 144, 87));
             foreach (Button stop in new[] { loadStop, batteryStop }) ColorButton(stop, Color.FromArgb(207, 65, 65));
@@ -189,7 +208,7 @@ namespace UniLoad
             Button button = new UiButton { Text = text, Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Cursor = Cursors.Hand, Margin = new Padding(1, 1, 3, 1) };
             button.FlatAppearance.BorderSize = 0; return button;
         }
-        private static void ColorButton(Button button, Color color) { button.BackColor = button.Enabled ? color : UiTheme.Disabled; button.ForeColor = button.Enabled ? Color.White : UiTheme.Muted; }
+        private static void ColorButton(Button button, Color color) { UiTheme.SetColors(button, button.Enabled ? color : UiTheme.Disabled, button.Enabled ? Color.White : UiTheme.Muted); }
     }
 }
 

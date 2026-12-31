@@ -17,6 +17,16 @@ namespace UniLoad
         public static Color Blue { get { return Dark ? Color.FromArgb(83, 171, 255) : Color.FromArgb(0, 111, 211); } }
         public static Color Orange { get { return Dark ? Color.FromArgb(255, 174, 86) : Color.FromArgb(214, 117, 26); } }
         public static Color Disabled { get { return Dark ? Color.FromArgb(38, 50, 68) : Color.FromArgb(236, 240, 245); } }
+        public static Color LockedInk { get { return Dark ? Color.FromArgb(186, 202, 222) : Color.FromArgb(76, 94, 116); } }
+        // Shared look of every box a value is typed or picked in: locked, ready, or under the mouse.
+        public static Color Field(bool active, bool over) { return !active ? Disabled : over ? (Dark ? Color.FromArgb(27, 62, 100) : Color.FromArgb(221, 238, 255)) : Panel; }
+        public static Color FieldBorder(bool active, bool highlight) { return !active ? Grid : highlight ? Blue : Border; }
+        // Setting a color repaints the control even when nothing changed, so periodic refreshes go through here.
+        public static void SetColors(Control control, Color back, Color fore)
+        {
+            if (control.BackColor != back) control.BackColor = back;
+            if (control.ForeColor != fore) control.ForeColor = fore;
+        }
         private static bool Is(Color value, int r, int g, int b) { return value.ToArgb() == Color.FromArgb(r, g, b).ToArgb(); }
         private static Color MapInk(Color value)
         {
@@ -32,6 +42,8 @@ namespace UniLoad
         {
             if (control is TrafficLog) { control.BackColor = Plot; control.ForeColor = Ink; control.Invalidate(); return; }
             if (control.Tag == Preserve) return;
+            FlexibleNumericUpDown field = control as FlexibleNumericUpDown;
+            if (field != null) { field.RefreshColors(); field.Invalidate(true); return; }
             Color back = control.BackColor;
             if (control is Form) { control.BackColor = Window; control.ForeColor = Ink; }
             else if (control is NumericUpDown || control is ComboBox || control is TextBoxBase) { control.BackColor = Panel; control.ForeColor = Ink; }

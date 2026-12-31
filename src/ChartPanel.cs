@@ -65,12 +65,14 @@ namespace UniLoad
         public PlotQuantity Y2Quantity { get { return y2Quantity; } set { if (y2Quantity != value) { y2Quantity = value; ResetYAxis(true); } } }
         public bool ShowGrid { get; set; }
         public bool ShowSymbols { get; set; }
-        public bool PlotSuppressed { get; set; }
+        private bool plotSuppressed;
+        public bool PlotSuppressed { get { return plotSuppressed; } set { if (plotSuppressed != value) { plotSuppressed = value; Invalidate(); } } }
         public float LineThickness { get; set; }
         private float StrokeWidth { get { return Math.Max(0.5f, Math.Min(8, LineThickness)); } }
         private float SymbolRadius { get { return StrokeWidth + 2; } }
         public int SampleCount { get { return samples.Count; } }
-        public double? ExpectedCurrentMaximum { get; set; }
+        private double? expectedCurrentMaximum;
+        public double? ExpectedCurrentMaximum { get { return expectedCurrentMaximum; } set { if (expectedCurrentMaximum != value) { expectedCurrentMaximum = value; Invalidate(); } } }
         public bool IsXAxisFixed { get { return zoomedX.HasValue; } }
         public bool IsZoomed { get { return zoomedX.HasValue || fixedY1Maximum.HasValue || fixedY2Maximum.HasValue; } }
         public PlotRange VisibleXRange { get { return zoomedX ?? RangeFor(XQuantity); } }
@@ -93,7 +95,9 @@ namespace UniLoad
         }
         public void SetSamples(IEnumerable<MeasurementSample> values)
         {
-            samples.Clear(); samples.AddRange(values);
+            // Refreshed ten times a second; an unchanged trace needs no repaint.
+            List<MeasurementSample> next = values.ToList(); if (next.SequenceEqual(samples)) return;
+            samples.Clear(); samples.AddRange(next);
             if (hover != null)
             {
                 PointF? point = samples.Contains(hover.Sample) ? PointFor(hover.Sample, hover.Secondary) : null;

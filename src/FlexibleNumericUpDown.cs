@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
 
@@ -6,13 +7,35 @@ namespace UniLoad
 {
     public sealed class FlexibleNumericUpDown : NumericUpDown
     {
-        private bool inputEnabled = true;
+        private bool inputEnabled = true, waiting, over, entered;
         public bool InputEnabled { get { return inputEnabled; } }
-        public void SetInputEnabled(bool value)
+        public FlexibleNumericUpDown()
         {
-            inputEnabled = value; ReadOnly = !value; InterceptArrowKeys = value;
-            ForeColor = value ? UiTheme.Ink : UiTheme.Muted; BackColor = UiTheme.Panel;
-            foreach (Control child in Controls) { TextBoxBase edit = child as TextBoxBase; if (edit != null) edit.ReadOnly = !value; else child.Enabled = value; }
+            DoubleBuffered = true; MouseEnter += PointerEntered; MouseLeave += PointerLeft;
+            foreach (Control child in Controls) { child.MouseEnter += PointerEntered; child.MouseLeave += PointerLeft; }
+        }
+        private void PointerEntered(object sender, EventArgs e) { over = true; RefreshColors(); }
+        // Moving between the text and its arrows also raises leave, so look where the pointer really is.
+        private void PointerLeft(object sender, EventArgs e) { over = IsHandleCreated && ClientRectangle.Contains(PointToClient(MousePosition)); RefreshColors(); }
+        protected override void OnEnter(EventArgs e) { base.OnEnter(e); entered = true; Invalidate(); }
+        protected override void OnLeave(EventArgs e) { base.OnLeave(e); entered = false; Invalidate(); }
+        public void RefreshColors()
+        {
+            bool active = inputEnabled || waiting;
+            UiTheme.SetColors(this, UiTheme.Field(active, over && inputEnabled), active ? UiTheme.Ink : UiTheme.LockedInk);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (Pen border = new Pen(UiTheme.FieldBorder(inputEnabled || waiting, inputEnabled && (over || entered)))) e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+        }
+        // "shortly" keeps the ready look while a command is being sent, so the box does not flash.
+        public void SetInputEnabled(bool value, bool shortly = false)
+        {
+            waiting = shortly && !value;
+            inputEnabled = value; if (ReadOnly == value) ReadOnly = !value; InterceptArrowKeys = value;
+            RefreshColors();
+            foreach (Control child in Controls) { TextBoxBase edit = child as TextBoxBase; if (edit != null) { edit.ReadOnly = !value; edit.Cursor = value ? Cursors.IBeam : Cursors.Default; } else child.Enabled = value; }
         }
         public static bool TryParseDecimal(string text, out decimal value)
         {

@@ -18,12 +18,12 @@ namespace UniLoad {
     public StepList Copy(){return new StepList{Rows=Rows.Select(x=>x.Copy()).ToArray(),Count=Count,Repeat=Repeat,Mode=Mode,Continuous=Continuous};}
     public void Validate(bool dual){
         if(Count<1||Count>16||(!Continuous&&(Repeat<1||Repeat>99999)))throw new ArgumentException("1–16 / 1–99999");
-        decimal max=Mode==LoadMode.CC&&dual?20:LoadModes.EditorMaximum(Mode);
+        decimal min=LoadModes.Minimum(Mode),max=LoadModes.Maximum(Mode,dual);
         for(int i=0;i<Count;i++){
             var x=Rows[i];
-            if(x.Value<0||x.Value>max||x.Value!=LoadModes.Quantize(Mode,x.Value)||(x.Value==0&&Mode!=LoadMode.CC)||
+            if(x.Value<min||x.Value>max||x.Value!=LoadModes.Quantize(Mode,x.Value)||(x.Value==0&&Mode!=LoadMode.CC)||
                x.Milliseconds<250||x.Milliseconds>99999||x.Cutoff<0||x.Cutoff>150)
-                throw new ArgumentException((I18n.English?"Invalid step ":"Geçersiz adım ")+(i+1)+" · "+Mode+" ≤ "+max+" "+LoadModes.Unit(Mode)+" · 250–99999 ms");
+                throw new ArgumentException((I18n.English?"Invalid step ":"Geçersiz adım ")+(i+1)+" · "+(min>0?min+" ≤ ":"")+Mode+" ≤ "+max+" "+LoadModes.Unit(Mode)+" · 250–99999 ms");
         }
     }
  }
@@ -40,7 +40,9 @@ namespace UniLoad {
             var baseline=await connection.ReadControlledFrameAsync(ch,token);
             double voltage=baseline.Sample.Voltage;
             if(!MeasurementSample.IsFinite(voltage))throw new FormatException("MEAS:REAL?");
-            bool enabled=false,cut=false;
+            bool enabled=false,cut=false,dual=connection.IsDual;
+            string overPower=null;
+            double powerLimit=LoadModes.PowerLimit(mode,dual);
             double last=0;
             for(cycle=1;!cut&&(list.Continuous||cycle<=list.Repeat);cycle++)
             for(index=1;index<=list.Count;index++){
@@ -71,6 +73,7 @@ namespace UniLoad {
                     }
                     last=sample.TimeSeconds;
                     Publish(ch,run,sample);
+                    if(sample.Power>powerLimit){overPower=LoadModes.PowerStop(sample.Power,dual);cut=true;break;}
                     if(x.Cutoff>0&&voltage<=(double)x.Cutoff){cut=true;break;}
                     due+=250;
                     while(due<=x.Milliseconds && due-(Stopwatch.GetTimestamp()-setting.TickTimestamp)*1000.0/Stopwatch.Frequency<100)due+=250;
@@ -79,7 +82,7 @@ namespace UniLoad {
                 double remaining=x.Milliseconds-(Stopwatch.GetTimestamp()-setting.TickTimestamp)*1000.0/Stopwatch.Frequency;
                 if(remaining>0)await Task.Delay((int)Math.Ceiling(remaining),token);
             }
-            if(cut)reason="Kesme gerilimi · #"+index;
+            if(cut)reason=(overPower??"Kesme gerilimi")+" · #"+index;
         }catch(OperationCanceledException){reason="Kullanıcı durdurdu";}
         catch(Exception ex){reason="Test hatası";error="#"+index+" ×"+cycle+" · "+ex.Message;}
         bool off=false;
@@ -123,7 +126,7 @@ namespace UniLoad {
             cuts[i]=Num(346,y,0,150,x.Cutoff,3);
             Action refresh=()=>{
                 bool active=row<count.Value;
-                number.ForeColor=active?UiTheme.Ink:LockedInk;
+                number.ForeColor=active?UiTheme.Ink:UiTheme.LockedInk;
                 SetEditable(values[row],active);
                 SetEditable(times[row],active);
                 SetEditable(cuts[row],active);
@@ -151,12 +154,9 @@ namespace UniLoad {
         var cancel=new UiButton{Text=en?"Cancel":"İptal",Bounds=new Rectangle(270,570,108,33),DialogResult=DialogResult.Cancel};
         Controls.Add(cancel);Controls.Add(save);CancelButton=cancel;AcceptButton=save;
     }
-    static Color LockedInk { get { return UiTheme.Dark ? Color.FromArgb(186,202,222) : Color.FromArgb(76,94,116); } }
     static void SetEditable(FlexibleNumericUpDown field,bool active){
         field.SetInputEnabled(active);
         field.TabStop=active;
-        field.ForeColor=active?UiTheme.Ink:LockedInk;
-        field.BackColor=active?UiTheme.Panel:UiTheme.Disabled;
     }
     Label LabelAt(string t,int x,int y){var c=new Label{Text=t,AutoSize=true,Location=new Point(x,y)};Controls.Add(c);return c;}
     ComboBox Pick(int x,int y,string[] labels,string selected){var c=new ThemeComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Bounds=new Rectangle(x,y,76,24),BackColor=UiTheme.Panel,ForeColor=UiTheme.Ink};c.Items.AddRange(labels);c.SelectedItem=selected;Controls.Add(c);return c;}

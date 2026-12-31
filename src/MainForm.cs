@@ -45,7 +45,8 @@ namespace UniLoad
         private TableLayoutPanel dashboard, measurementsHost;
         private Control secondMeasurements;
         private Panel sidebarContent;
-        private int visibleChannelCount = 1;
+        private int visibleChannelCount = 1, fullHeight;
+        private bool gaugesShown = true;
         private readonly Button logClear = new UiButton();
         private readonly Button logClose = new UiButton();
         private readonly Label status = new Label();
@@ -106,7 +107,7 @@ namespace UniLoad
             BackColor = Color.FromArgb(241, 245, 250); ForeColor = Ink;
             ClientSize = new Size(1340, 880); MinimumSize = new Size(1100, 800);
             StartPosition = FormStartPosition.CenterScreen;
-            TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12, 4, 12, 4), ColumnCount = 1, RowCount = 3 };
+            TableLayoutPanel root = new EdgeTable { Dock = DockStyle.Fill, Padding = new Padding(12, 4, 12, 4), ColumnCount = 1, RowCount = 3 };
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
@@ -155,6 +156,12 @@ namespace UniLoad
             monitor.Start();
         }
 
+        // Compact start: the smallest size that fits both channels. Set here because creating the
+        // borderless window handle changes a size assigned in the constructor.
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e); Size = new Size(1100, 728); CenterToScreen();
+        }
         private Control BuildConnection()
         {
             Panel card = Card();
@@ -203,7 +210,7 @@ namespace UniLoad
 
             chart.AccessibleDescription = "X ekseninin sol/sağ ucunu sürükleyin: alt/üst sınır · Y ekseninin üst ucunu sürükleyin: üst sınır · Tutamaca çift tık: otomatik · Tekerlek: X yakınlaştırma · Ctrl+tekerlek: Y ölçeği · Sağ tık: Sıfırla / Kaydet";
             chart.Dock = DockStyle.Fill; graphCard.Controls.Add(chart); area.Controls.Add(graphCard, 0, 0);
-            Panel tests = Card(); tests.AutoScroll = false;
+            Panel tests = Card(); tests.AutoScroll = false; tests.Resize += (s, e) => FitGauges();
             sidebarContent = new Panel { Dock = DockStyle.Top, Height = 332, BackColor = Color.White };
             testLayout = new TableLayoutPanel { Dock = DockStyle.Top, Height = 204, ColumnCount = 1, RowCount = 4, Padding = new Padding(8, 5, 8, 3) };
             testLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22)); testLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
@@ -304,16 +311,25 @@ namespace UniLoad
             if (footer != null) { footer.ColumnStyles[0].Width = 100; footer.ColumnStyles[1].Width = 0; }
             hints.SetToolTip(channelStatus, "");
         }
+        // The test settings always stay; the analog gauges give way when the window is too low for both.
+        private void FitGauges()
+        {
+            if (sidebarContent == null || sidebarContent.Parent == null || gaugesHost == null) return;
+            gaugesShown = sidebarContent.Parent.ClientSize.Height >= testLayout.Height + gaugesHost.Height;
+            gaugesHost.Visible = gaugesShown;
+            sidebarContent.Height = testLayout.Height + (gaugesShown ? gaugesHost.Height : 0);
+        }
         private void ShowChannelLayout(int count)
         {
             visibleChannelCount = count; bool dual = count == 2;
             channelTests[2].Visible = dual; testLayout.RowStyles[3].Height = dual ? ChannelTestPanel.PanelHeight : 0;
             testLayout.Height = 56 + ChannelTestPanel.PanelHeight * count; ShowChannelGauges(count);
-            sidebarContent.Height = testLayout.Height + gaugesHost.Height;
             secondMeasurements.Visible = dual; measurementsHost.RowStyles[1].Height = dual ? 64 : 0;
             measurementsHost.Height = count * 64; dashboard.RowStyles[1].Height = count * 64;
-            int requiredClientHeight = 8 + 54 + 8 + 26 + count * 64 + 38 + sidebarContent.Height;
-            MinimumSize = new Size(1100, Math.Max(800, requiredClientHeight + CaptionHeight + 8));
+            int withoutGauges = 8 + 54 + 8 + 26 + count * 64 + 38 + testLayout.Height + CaptionHeight + 8;
+            fullHeight = Math.Max(800, withoutGauges + gaugesHost.Height);
+            MinimumSize = new Size(1100, Math.Max(600, withoutGauges));
+            FitGauges();
         }
         private async Task ChangeTestAsync(int channel, bool start)
         {
@@ -323,7 +339,7 @@ namespace UniLoad
             {
                 if (start)
                 {
-                    TestPlan plan = editor.CurrentPlan; plan.Validate(); if(plan.Kind==TestKind.List)plan.Steps.Validate(visibleChannelCount==2);
+                    TestPlan plan = editor.CurrentPlan; plan.Validate(visibleChannelCount==2);
                     recording.Reset(visibleChannelCount); recordingRuns.Clear(); dataSave.Enabled = false;
                     for (int number = 1; number <= visibleChannelCount; number++) { LoadTestState active = testController.State(number); if (active != null && active.IsRunning) recordingRuns[number] = active.Id; }
                     history[channel].Clear(); timeOffsets[channel] = sessionClock.Elapsed.TotalSeconds; testTrace[channel] = true;
@@ -441,7 +457,7 @@ namespace UniLoad
 
         private Control BuildFooter()
         {
-            Panel footer = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) };
+            Panel footer = new EdgePanel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(0, 0, ResizeGrip.Side - 10, 0) };
             TableLayoutPanel lines = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
             lines.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60)); lines.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
             status.Dock = channelStatus.Dock = DockStyle.Fill; status.TextAlign = channelStatus.TextAlign = ContentAlignment.MiddleLeft;
@@ -724,7 +740,7 @@ namespace UniLoad
         }
         private void UpdateButtons()
         {
-            bool active = connection.PortName != null; LanguagePicker.Enabled = !busy && !shuttingDown;
+            bool active = connection.PortName != null; ((ThemeComboBox)LanguagePicker).Waiting = busy && !scanning && !shuttingDown; LanguagePicker.Enabled = !busy && !shuttingDown;
             dataSave.Enabled = recording.HasData && !shuttingDown; StyleDataSave();
             ports.Enabled = !busy && !active && !shuttingDown;
             connect.Enabled = !busy && !active && ports.SelectedItem != null && (string)ports.SelectedItem != "---" && !shuttingDown;
@@ -736,10 +752,10 @@ namespace UniLoad
             status.ForeColor = connection.IsOpen ? UiTheme.Muted : Color.FromArgb(207, 65, 65);
             UpdateTestPanel();
         }
-        private void StyleDataSave() { dataSave.BackColor = dataSave.Enabled ? UiTheme.Panel : UiTheme.Disabled; dataSave.ForeColor = dataSave.Enabled ? UiTheme.Ink : UiTheme.Muted; }
+        private void StyleDataSave() { UiTheme.SetColors(dataSave, dataSave.Enabled ? UiTheme.Panel : UiTheme.Disabled, dataSave.Enabled ? UiTheme.Ink : UiTheme.Muted); }
         private static void SetActionColor(Button button, Color color)
         {
-            button.BackColor = button.Enabled ? color : UiTheme.Disabled; button.ForeColor = button.Enabled ? Color.White : UiTheme.Muted; button.FlatAppearance.BorderSize = 0;
+            UiTheme.SetColors(button, button.Enabled ? color : UiTheme.Disabled, button.Enabled ? Color.White : UiTheme.Muted); button.FlatAppearance.BorderSize = 0;
         }
         private void OnTraffic(object sender, TrafficEventArgs e)
         {

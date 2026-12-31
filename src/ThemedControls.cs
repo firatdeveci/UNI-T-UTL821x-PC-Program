@@ -1,5 +1,6 @@
 ﻿using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace UniLoad
@@ -69,19 +70,54 @@ namespace UniLoad
     public class ThemeComboBox : ComboBox
     {
         public bool AlignRight { get; set; }
+        private bool over, waiting;
+        // Keeps the ready look while a command is being sent, so the box does not flash.
+        public bool Waiting { get { return waiting; } set { if (waiting != value) { waiting = value; Invalidate(); } } }
+        public Color FieldColor { get { return UiTheme.Field(Enabled || waiting, over && Enabled); } }
+        protected Color FieldInk { get { return Enabled || waiting ? UiTheme.Ink : UiTheme.LockedInk; } }
+        protected override void OnMouseEnter(System.EventArgs e) { base.OnMouseEnter(e); over = true; Invalidate(); }
+        protected override void OnMouseLeave(System.EventArgs e) { base.OnMouseLeave(e); over = false; Invalidate(); }
         public ThemeComboBox() { DrawMode = DrawMode.OwnerDrawFixed; FlatStyle = FlatStyle.Flat; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PaintInfo { public System.IntPtr Hdc; public int Erase, Left, Top, Right, Bottom, Restore, Update; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] Reserved; }
+        [DllImport("user32.dll")] private static extern System.IntPtr BeginPaint(System.IntPtr window, out PaintInfo info);
+        [DllImport("user32.dll")] private static extern bool EndPaint(System.IntPtr window, ref PaintInfo info);
+        // The native box erases and redraws itself on every mouse move. Draw it in one buffered step instead.
         protected override void WndProc(ref Message m)
         {
+            if (DropDownStyle == ComboBoxStyle.DropDownList)
+            {
+                if (m.Msg == 0x0014) { m.Result = new System.IntPtr(1); return; }
+                if (m.Msg == 0x000F && Width > 0 && Height > 0)
+                {
+                    PaintInfo info = new PaintInfo(); bool own = m.WParam == System.IntPtr.Zero;
+                    System.IntPtr target = own ? BeginPaint(Handle, out info) : m.WParam;
+                    try { using (BufferedGraphics buffer = BufferedGraphicsManager.Current.Allocate(target, ClientRectangle)) { PaintBox(buffer.Graphics); buffer.Render(); } }
+                    finally { if (own) EndPaint(Handle, ref info); }
+                    m.Result = System.IntPtr.Zero; return;
+                }
+            }
             base.WndProc(ref m);
-            if (m.Msg == 0x000F && IsHandleCreated)
-                using (Graphics g = Graphics.FromHwnd(Handle))
-                using (Pen border = new Pen(UiTheme.Border)) g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+        }
+        private void PaintBox(Graphics g)
+        {
+            float scale = DeviceDpi / 96f; int arrow = SystemInformation.VerticalScrollBarWidth;
+            using (Brush fill = new SolidBrush(FieldColor)) g.FillRectangle(fill, ClientRectangle);
+            using (Brush strip = new SolidBrush(over && Enabled ? FieldColor : UiTheme.Disabled)) g.FillRectangle(strip, Width - arrow, 1, arrow - 1, Height - 2);
+            if (SelectedIndex >= 0)
+                OnDrawItem(new DrawItemEventArgs(g, Font, new Rectangle(3, 3, Width - 4 - arrow, Height - 6), SelectedIndex, DrawItemState.ComboBoxEdit, UiTheme.Ink, UiTheme.Panel));
+            float x = Width - arrow / 2f - 0.5f, y = Height / 2f;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Brush ink = new SolidBrush(FieldInk))
+                g.FillPolygon(ink, new[] { new PointF(x - 3.5f * scale, y - 1.5f * scale), new PointF(x + 3.5f * scale, y - 1.5f * scale), new PointF(x, y + 2.5f * scale) });
+            g.SmoothingMode = SmoothingMode.Default;
+            using (Pen border = new Pen(UiTheme.FieldBorder(Enabled || waiting, over && Enabled))) g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
         }
         protected override void OnDrawItem(DrawItemEventArgs e)
         {
             if (e.Index < 0) return;
             bool field = (e.State & DrawItemState.ComboBoxEdit) != 0, selected = !field && (e.State & DrawItemState.Selected) != 0;
-            Color background = selected ? UiTheme.Blue : UiTheme.Panel, ink = selected ? Color.White : Enabled ? UiTheme.Ink : UiTheme.Muted;
+            Color background = selected ? UiTheme.Blue : field ? FieldColor : UiTheme.Panel, ink = selected ? Color.White : FieldInk;
             using (Brush fill = new SolidBrush(background)) e.Graphics.FillRectangle(fill, e.Bounds);
             TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font, Rectangle.Inflate(e.Bounds, -2, 0), ink,
                 (AlignRight ? TextFormatFlags.Right : TextFormatFlags.Left) | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);

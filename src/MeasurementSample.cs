@@ -24,6 +24,12 @@ namespace UniLoad
                 default: return Double.NaN;
             }
         }
+        // A dual-channel load in shortcut mode answers for both channels: "CH1 values;CH2 values".
+        public static string SelectChannel(string response, int channel)
+        {
+            string[] parts = response.Trim().TrimEnd(';').Split(';');
+            return parts.Length == 2 && channel >= 1 && channel <= 2 ? parts[channel - 1] : response;
+        }
         public static MeasurementSample Parse(string response, double seconds)
         {
             string[] fields = response.Trim().Split(',');
