@@ -310,7 +310,7 @@ MeasurementRecording.cs ölçüm kaydını, SpreadsheetExport.cs kanal başına 
 WindowFrame.cs başlık çubuğunu; UiTheme.cs / ThemedControls.cs temayı; I18n.cs dil metinlerini;
 UserPreferences.cs kalıcı tercihleri yönetir.
 
-**650 kontrol geçti.** İki kanalda 0 V kesme ayarıyla sıfır başlangıç gerilimi ve
+**651 kontrol geçti.** İki kanalda 0 V kesme ayarıyla sıfır başlangıç gerilimi ve
 test sırasında 0 V'a düşüş de doğrulandı. 0 A başlangıcı, adımlar ve son hedef; her referans sonrası geri okuma;
 programlanmış akım yerine ölçülen akımın çizilmesi; yanlış referansta durma; CC/kesme;
 batarya süre ve kapasitesi; geciken sorguda süre kesimi; OFF doğrulama; bağımsız kanallar;
