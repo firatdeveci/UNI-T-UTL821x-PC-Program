@@ -1216,6 +1216,8 @@ internal static class SmokeTests
             Check(Field<FlexibleNumericUpDown>(form, "batteryMinutes").InputEnabled && !Field<FlexibleNumericUpDown>(form, "batteryCutoff").InputEnabled, "Battery time cutoff controls");
             Field<RadioButton>(form, "voltageCutoffChoice").Checked = true;
             Check(!Field<FlexibleNumericUpDown>(form, "batteryMinutes").InputEnabled && Field<FlexibleNumericUpDown>(form, "batteryCutoff").InputEnabled, "Battery voltage cutoff controls");
+            using (Label unit = new Label { Text = "min", Font = new Font("Segoe UI", 9, FontStyle.Bold), UseCompatibleTextRendering = true })
+                Check(unit.PreferredWidth <= Field<NumericUpDown>(form, "batteryMinutes").Parent.Controls.OfType<Label>().Single().Width, "English minute unit fits on one line");
             Field<Button>(form, "batteryStart").PerformClick(); WaitUi(form);
             PumpUntil(() => Field<ChartPanel>(form, "chart").SampleCount >= 3);
             Check(controller.IsRunning(1) && controller.State(1).CapacityAh > 0, "Unified battery run and capacity through UI");
