@@ -17,6 +17,10 @@ Windows control program for the UNI-T UTL8211+ (single channel) and UTL8212+ (du
 
 **Run:** open `bin\UniLoad.exe` (requires .NET Framework 4.8). Select a COM port or a demo model, then press Connect. The device must be set to 115200 baud.
 
+**User guide:** [Illustrated user guide (PDF)](docs/USER-GUIDE.pdf) – step-by-step instructions with annotated screenshots
+
+**Limits:** UTL8211+ 40 A / 400 W; UTL8212+ 20 A / 200 W per channel. A running test stops and the load turns off if the measured power exceeds the limit.
+
 **Build:** `powershell -ExecutionPolicy Bypass -File .\build.ps1`
 
 > The test functions were verified with demo and simulated devices, not on a physical load. Use at your own risk.
@@ -34,9 +38,13 @@ UNI-T UTL8211+ (tek kanal) ve UTL8212+ (çift kanal) DC elektronik yükler için
 
 **Çalıştırma:** `bin\UniLoad.exe` dosyasını açın (.NET Framework 4.8 gerekir). COM portunu veya demo modelini seçip Bağlan'a basın. Cihazın baud hızı 115200 olmalıdır.
 
+**Kullanım kılavuzu:** [Resimli kullanım kılavuzu (PDF)](docs/KULLANICI-KILAVUZU.pdf) – oklu ekran görüntüleriyle adım adım anlatım
+
+**Sınırlar:** UTL8211+ 40 A / 400 W; UTL8212+ kanal başına 20 A / 200 W. Ölçülen güç sınırı aşarsa test durur ve yük kapatılır.
+
 **Derleme:** `powershell -ExecutionPolicy Bypass -File .\build.ps1`
 
-Ayrıntılı kullanım: [docs/KULLANIM.md](docs/KULLANIM.md)
+Teknik ayrıntılar: [docs/KULLANIM.md](docs/KULLANIM.md)
 
 > Test işlevleri fiziksel yükte değil, demo ve benzetilmiş cihazlarla doğrulandı. Kullanım sorumluluğu size aittir.
 
