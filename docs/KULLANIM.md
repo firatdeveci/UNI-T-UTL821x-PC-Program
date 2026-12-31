@@ -68,15 +68,22 @@ aynı anda gösterilir. Tek kanallı cihazda ikinci ayar bloğu ve ikinci ölç�
 
 Üstteki Klasik Testler / Batarya Testi / Liste Testi seçimi boşta olan kanalların editörünü değiştirir;
 çalışan kanalın türünü değiştirmez. Böylece CH1 yükleme yaparken CH2 batarya testi yürütebilir.
-Sağ panel kaydırılmaz. Kontrollerin aralıkları ve düğmeler küçültülmüştür; minimum pencere
-yüksekliği, iki ayar bloğu ve iki kanalın analogları tam görünecek şekilde hesaplanır.
-Bu bilgisayarda çift kanallı minimum pencere boyutu 1100 × 904 pikseldir; tek kanal minimumu
-1100 × 800'dür. Adım Süresi satırı ve kutular arasındaki 3 piksel ilave aralık nedeniyle
-bu sürümde çift kanallı minimum yükseklik 976 pikseldir. Test olayları haberleşme günlüğündedir.
+Sağ panel kaydırılmaz. Pencere sağ alt köşedeki çizgili tutamaktan (24 × 24 piksel) veya kenarlardan
+sürüklenerek boyutlandırılır; ekranı kaplayan pencerede tutamak görünmez. Yükseklik yetmediğinde analog
+göstergeler gizlenir, pencere büyüyünce geri gelir. Test ayarları ve alttaki sayısal ölçümler her boyutta
+kalır. Program 1100 × 728 piksel boyutunda açılır ve cihaz bağlanınca boyutunu değiştirmez. Göstergeler
+tek kanalda yaklaşık 602, çift kanalda yaklaşık 970 piksel yükseklikten sonra görünür. En küçük pencere
+tek kanalda 1100 × 600, çift kanalda 1100 × 728 pikseldir. Test olayları haberleşme günlüğündedir.
+
+Değer girilebilen kutular ve açılır listeler, fare üzerine gelince mavi zemin ve mavi kenarlık alır. Yazmak için
+tıklanan sayı kutusunun kenarlığı mavi kalır. Gri zeminli kutular kilitlidir (bağlantı yok, test çalışıyor veya
+seçili test türü o değeri kullanmıyor); fareyle üzerlerine gelince renk değişmez.
 
 ## Klasik testler
 
 **Sabit Yükleme:** CC (akım/A), CV (gerilim/V), CR (direnç/Ω) veya CP (güç/W) seçilebilir.
+En yüksek akım UTL8211+ için 40 A, UTL8212+ için kanal başına 20 A'dır; UTL8212+
+bağlanınca daha yüksek girilmiş akım ayarları 20 A'ya iner.
 CC testlerinde giriş kapalıyken hedef akıma uygun kademe seçilir. UTL8211+ için 4 A'ya,
 Liste dışındaki testlerde UTL8212+ için kanal başına 2 A'ya kadar MIN; üstündeki hedeflerde MAX kullanılır.
 Bu seçim sabit CC, yükleme ve batarya CC testlerinde yapılır; test ortasında kademe değişmez.
@@ -86,8 +93,15 @@ Yük Modu kutusunun genişliği diğer sayısal ayar kutularıyla aynıdır; sa�
 Seçilen mod ve referans cihazdan geri okunup doğrulanır. Değer doğru değilse yük açılmaz.
 Gerilim kesme değerine düşünce veya Durdur'a basılınca biter. Süre sınırı veya kademeli
 artış uygulanmaz. Grafik sıfırlanır ve çizilmez; canlı göstergeler ve veri kaydı devam eder.
-CR/CP için cihazın kabul ettiği sınırlar geçerlidir; reddedilen veya sınırlanan bir değerin
+CR 0,05–7500 Ω aralığındadır. CP UTL8211+ için en fazla 400 W, UTL8212+ için kanal başına
+en fazla 200 W'tır. Cihaz tarafından reddedilen veya sınırlanan bir değerin
 geri okuması eşleşmezse test durur.
+
+**Güç sınırı:** Klasik, batarya ve liste testlerinde cihazın ölçtüğü güç UTL8211+ için 400 W'ı,
+UTL8212+ için kanal başına 200 W'ı aşarsa test durur ve o kanalın yükü kapatılır; diğer kanal
+çalışmaya devam eder. Günlükte `Güç sınırı aşıldı: 228,00 W > 200 W` gibi bir satır görünür.
+CP modunda, tam sınırda ölçüm dalgalanması testi kesmesin diye %2 pay vardır (408 W / 204 W).
+Denetim ölçüm geldikçe yapılır; ani aşımlara karşı cihazın kendi korumasının yerini tutmaz.
 
 CC ve CV ayarları üç; CR ve CP ayarları iki ondalık basamakla işlenip gönderilir.
 Örneğin CR'de `1.234` girişi `1.23` olarak uygulanır. Geri okuma karşılaştırması seçilen
@@ -296,7 +310,7 @@ MeasurementRecording.cs ölçüm kaydını, SpreadsheetExport.cs kanal başına 
 WindowFrame.cs başlık çubuğunu; UiTheme.cs / ThemedControls.cs temayı; I18n.cs dil metinlerini;
 UserPreferences.cs kalıcı tercihleri yönetir.
 
-**525 kontrol geçti.** İki kanalda 0 V kesme ayarıyla sıfır başlangıç gerilimi ve
+**650 kontrol geçti.** İki kanalda 0 V kesme ayarıyla sıfır başlangıç gerilimi ve
 test sırasında 0 V'a düşüş de doğrulandı. 0 A başlangıcı, adımlar ve son hedef; her referans sonrası geri okuma;
 programlanmış akım yerine ölçülen akımın çizilmesi; yanlış referansta durma; CC/kesme;
 batarya süre ve kapasitesi; geciken sorguda süre kesimi; OFF doğrulama; bağımsız kanallar;
